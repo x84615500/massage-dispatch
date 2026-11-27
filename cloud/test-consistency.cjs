@@ -67,6 +67,11 @@ test('consistency fixes against real isolated PostgreSQL transactions',async t=>
   await reset();await assert.rejects(server.customerOperation({action:'staffLeave',date:dates[0],staff:'8',requestId:uuid()},user),/只能/);
   const initial=empty();initial.jobs=[{id:'active',date:dates[0],staff:'8',start:900,bodyMinutes:60,footMinutes:0}];assert.throws(()=>core.removeStaff(initial,dates[0],'8'),/工作/);
  });
+ await t.test('confirmed shift updates are atomic, versioned, idempotent, and admin only',async()=>{
+  const initial=empty();initial.bookings=[{id:'shift-booking',...booking('8','11:00'),status:'confirmed',note:'keep'}];await reset(initial);
+  const input={action:'staffShift',date:dates[0],staff:'8',from:'11:30',to:'22:30',revision:0,requestId:uuid()};const saved=await server.operation(input,'web:admin');assert.equal(saved.document.rosters[dates[0]].confirmed,true);assert.equal(saved.document.rosters[dates[0]].people.find(p=>p.id==='8').from,'11:30');assert.equal(saved.document.bookings[0].guests[0].staff,'');assert.equal(saved.document.bookings[0].note,'keep');
+  assert.equal((await server.operation(input,'web:admin')).duplicate,true);assert.equal((await state()).revision,1);await assert.rejects(server.operation({...input,requestId:uuid()},'web:admin'),/資料已更新/);await assert.rejects(server.operation({...input,revision:1,from:'12:00'},'web:admin'),/其他內容/);await assert.rejects(server.customerOperation({...input,requestId:uuid()},user),/客戶只能/);
+ });
  }finally{await db.close();}
 });
 test('past current-day starts are rejected at minute precision',()=>{assert.throws(()=>core.futureStart('2026-10-29','11:00',new Date('2026-10-29T15:15:30+08:00')),/過去/);assert.doesNotThrow(()=>core.futureStart('2026-10-29','15:15',new Date('2026-10-29T15:15:30+08:00')));});

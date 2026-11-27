@@ -61,8 +61,25 @@ function removeStaff(state,date,staff,clock=new Date()){
   if(next.jobs.some(j=>j.date===date&&j.staff===staff&&(date>currentDate||j.start+duration(j)+10>now)))fail('這位師傅仍有進行中或未來的工作，請先結束或調整工作紀錄後再請假',409);
   r.people=r.people.filter(p=>p.id!==staff);
   const history=next.jobs.filter(j=>j.date===date&&j.staff===staff);
-  if(history.length){r.removedPeople=(r.removedPeople||[]).filter(p=>p.id!==staff);r.removedPeople.push(person);}
+  if(history.length){const previous=(r.removedPeople||[]).find(p=>p.id===staff);r.removedPeople=(r.removedPeople||[]).filter(p=>p.id!==staff);r.removedPeople.push({...person,from:previous&&previous.from<person.from?previous.from:person.from,to:previous&&previous.to>person.to?previous.to:person.to});}
   const affected=[];for(const b of next.bookings)if(b.date===date&&b.status!=='cancelled'&&b.guests.some(g=>g.staff===staff)){for(const g of b.guests)if(g.staff===staff)g.staff='';affected.push(b.id);}
+  validate(next);let warning='';try{feasible(next,date,true);}catch(error){if(error.status!==409)throw error;warning='剩餘人力無法完整安排現有預約，請改派、調整時間或取消；完成前無法新增或確認衝突時段。';}
+  return {state:next,affected,warning};
+}
+function changeShift(state,date,staff,from,to,clock=new Date()){
+  validate(state);
+  const parts=Object.fromEntries(new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Taipei',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(clock).map(p=>[p.type,p.value]));
+  const currentDate=parts.year+'-'+parts.month+'-'+parts.day,now=Number(parts.hour)*60+Number(parts.minute);
+  if(!dateOK(date)||date<currentDate||!idOK(staff)||!timeOK(from)||!timeOK(to)||from>=to)fail('請選擇今天或未來日期，並填入有效的上下班時間');
+  const next=clone(state),r=next.rosters[date],p=r?.people.find(p=>p.id===staff);if(!p)fail('這位師傅已不在當日班表，請重新讀取雲端',409);
+  const outside=(start,end)=>start<minutes(from)||end>minutes(to);
+  const affectedWork=next.jobs.filter(j=>j.date===date&&j.staff===staff&&outside(j.start,j.start+duration(j)+10));
+  if(affectedWork.some(j=>date>currentDate||j.start+duration(j)+10>now))fail('新班別會影響進行中或未來的工作，請先處理該筆工作後再修改',409);
+  if(affectedWork.length){const previous=(r.removedPeople||[]).find(x=>x.id===staff);r.removedPeople=(r.removedPeople||[]).filter(x=>x.id!==staff);r.removedPeople.push({...p,from:previous&&previous.from<p.from?previous.from:p.from,to:previous&&previous.to>p.to?previous.to:p.to});}
+  p.from=from;p.to=to;
+  const affected=[];for(const b of next.bookings)if(b.date===date&&b.status!=='cancelled'){
+    let changed=false;for(const g of b.guests)if(g.staff===staff&&outside(minutes(b.time),minutes(b.time)+duration(g)+10)){g.staff='';changed=true;}if(changed)affected.push(b.id);
+  }
   validate(next);let warning='';try{feasible(next,date,true);}catch(error){if(error.status!==409)throw error;warning='剩餘人力無法完整安排現有預約，請改派、調整時間或取消；完成前無法新增或確認衝突時段。';}
   return {state:next,affected,warning};
 }
@@ -105,4 +122,4 @@ function previewPurge(state,before){
 }
 function purge(state,preview){const next=clone(state),bookings=new Set(preview.bookingIds),jobs=new Set(preview.jobIds);next.bookings=next.bookings.filter(b=>!bookings.has(b.id));next.jobs=next.jobs.filter(j=>!jobs.has(j.id));const used=new Set([...next.bookings.map(b=>b.date),...next.jobs.map(j=>j.date)]);for(const d of Object.keys(next.rosters))if(d<preview.before&&!used.has(d))delete next.rosters[d];return validateSchedule(next);}
 function bookingText(b){return `${b.id}｜${b.date} ${b.time}｜${b.guests.length}人｜${b.status==='confirmed'?'已確認':b.status==='cancelled'?'已取消':'待確認'}\n`+b.guests.map((g,i)=>`${i+1}. ${g.staff?g.staff+'號':'不指定'}｜身體${body(g)}分鐘／腳底${foot(g)}分鐘`).join('\n')+(b.customerName?'\n客人：'+b.customerName:'')+(b.note?'\n備註：'+b.note:'');}
-module.exports={BookingError,fail,clone,dateOK,timeOK,today,minutes,body,foot,duration,validate,feasible,validateSchedule,admitBookings,admitChanges,saveBooking,cancelBooking,previewPurge,purge,bookingText,futureStart,recoveryOnly,removeStaff};
+module.exports={BookingError,fail,clone,dateOK,timeOK,today,minutes,body,foot,duration,validate,feasible,validateSchedule,admitBookings,admitChanges,saveBooking,cancelBooking,previewPurge,purge,bookingText,futureStart,recoveryOnly,removeStaff,changeShift};

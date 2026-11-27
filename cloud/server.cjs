@@ -144,15 +144,15 @@ async function operation(body,actor){
   if(body.action==='read')return current;
   if(body.action==='operationStatus'){const r=current.document.receipts?.[body.requestId];return r?.actor===actor?{processed:true,...current}:{processed:false};}
   if(body.action==='binding')return {code:await bindingCode()};
-  if(body.action==='staffLeave'){
-    const intent={action:body.action,date:body.date,staff:body.staff};
-    if(receipt(current,body.requestId,actor,intent))return {...current,duplicate:true,message:'請假操作已完成，已讀取目前雲端資料。'};
-    if(body.revision!==current.revision)core.fail('資料已更新，請重新讀取雲端後再移除師傅',409);
-    const result=core.removeStaff(current.document,body.date,body.staff);
+  if(body.action==='staffLeave'||body.action==='staffShift'){
+    const shift=body.action==='staffShift',intent={action:body.action,date:body.date,staff:body.staff,...(shift?{from:body.from,to:body.to}:{})};
+    if(receipt(current,body.requestId,actor,intent))return {...current,duplicate:true,message:'班表操作已完成，已讀取目前雲端資料。'};
+    if(body.revision!==current.revision)core.fail('資料已更新，請重新讀取雲端後再修改班表',409);
+    const result=shift?core.changeShift(current.document,body.date,body.staff,body.from,body.to):core.removeStaff(current.document,body.date,body.staff);
     stamp(result.state,body.requestId,actor,intent,result.affected);
-    const saved=await commit(current,result.state,body.requestId,actor,'師傅請假：'+body.date+' '+body.staff+'號；指定預約改不指定',true);
+    const saved=await commit(current,result.state,body.requestId,actor,(shift?'修改班別：':'師傅請假：')+body.date+' '+body.staff+'號'+(shift?' '+body.from+'–'+body.to:'')+'；受影響指定預約改不指定',true);
     if(!receipt(saved,body.requestId,actor,intent))core.fail('操作編號已使用，請重新送出',409);
-    return {...saved,message:'已移除'+body.staff+'號師傅，'+result.affected.length+'筆預約已改成不指定。'+result.warning};
+    return {...saved,message:(shift?'已修改'+body.staff+'號師傅班別為'+body.from+'–'+body.to:'已移除'+body.staff+'號師傅')+'，'+result.affected.length+'筆預約已改成不指定。'+result.warning};
   }
   if(body.action==='confirmBookings'||body.action==='notifyBookings'){
     if(body.revision!==current.revision)core.fail('資料已更新，請重新讀取雲端後再確認或送出',409);
