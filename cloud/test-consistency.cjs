@@ -46,6 +46,27 @@ test('consistency fixes against real isolated PostgreSQL transactions',async t=>
   await assert.rejects(server.operation({...body,requestId:uuid()},'web:admin'),/已被其他操作修改/);assert.equal((await state()).document.bookings.length,6000);
  });
  await t.test('customers receive explicit truncation marker without private fields',async()=>{const document=empty();document.bookings=Array.from({length:501},(_,i)=>({id:'b'+i,date:dates[0],time:'12:00',status:'pending',note:'private',createdBy:'other',guests:[{staff:'6',bodyMinutes:60,footMinutes:0}]}));const result=server.customerSchedule({document},{id:'customer'});assert.equal(result.truncated,true);assert.equal(result.bookings.length,500);assert(!JSON.stringify(result).includes('private'));});
+ await t.test('leave unassigns reservations atomically, preserves customer fields and supports replay, editing and cancellation',async()=>{
+  let initial=core.saveBooking(empty(),{...booking('8','15:00'),status:'confirmed',note:'keep',customerName:'客人',customerPhone:'123'}).state;initial.bookings[0].createdBy='customer';initial.bookings[0].customerEmail='customer@example.com';await reset(initial);
+  const requestId=uuid(),result=await server.operation({action:'staffLeave',date:dates[0],staff:'8',revision:0,requestId},'web:admin');
+  assert.equal(result.document.rosters[dates[0]].confirmed,true);assert(!result.document.rosters[dates[0]].people.some(p=>p.id==='8'));
+  const row=result.document.bookings[0];assert.equal(row.guests[0].staff,'');assert.equal(row.status,'confirmed');assert.equal(row.note,'keep');assert.equal(row.createdBy,'customer');assert.equal(row.customerName,'客人');
+  assert.equal((await server.operation({action:'staffLeave',date:dates[0],staff:'8',revision:0,requestId},'web:admin')).duplicate,true);
+  await assert.rejects(server.operation({action:'staffLeave',date:dates[0],staff:'15',revision:0,requestId:uuid()},'web:admin'),/資料已更新/);
+  const edited={...row,guests:[{...row.guests[0],staff:'15'}]};const saved=await server.operation({action:'saveChanges',changes:{bookings:[{id:row.id,before:row,after:edited}]},requestId:uuid()},'web:admin');assert.equal(saved.document.bookings[0].guests[0].staff,'15');
+  const cancelled={...edited,status:'cancelled'};await server.operation({action:'saveChanges',changes:{bookings:[{id:row.id,before:edited,after:cancelled}]},requestId:uuid()},'web:admin');assert.equal((await state()).document.bookings[0].status,'cancelled');
+ });
+ await t.test('leave with insufficient capacity retains bookings and cancellations remain possible despite other conflicts',async()=>{
+  const initial=empty();initial.rosters[dates[0]].people=initial.rosters[dates[0]].people.filter(p=>p.id==='8');initial.bookings=[{id:'a',...booking('8','15:00'),status:'confirmed',note:''},{id:'b',...booking('8','17:00'),status:'confirmed',note:''}];await reset(initial);
+  const result=await server.operation({action:'staffLeave',date:dates[0],staff:'8',revision:0,requestId:uuid()},'web:admin');assert.match(result.message,/剩餘人力/);assert.equal(result.document.bookings.length,2);assert(result.document.bookings.every(b=>b.guests[0].staff===''));
+  await assert.rejects(server.customerOperation({action:'customerCreate',booking:booking('','19:00'),requestId:uuid()},user),/班|時間/);
+  const row=result.document.bookings[0];await server.operation({action:'saveChanges',changes:{bookings:[{id:row.id,before:row,after:{...row,status:'cancelled'}}]},requestId:uuid()},'web:admin');assert.equal((await state()).document.bookings[0].status,'cancelled');assert.equal((await state()).document.bookings[1].status,'confirmed');
+  const second=(await state()).document.bookings[1];second.createdBy='customer';const current=await state();current.document.bookings[1]=second;await reset(current.document);const deleted=await server.customerOperation({action:'customerDelete',id:'b',requestId:uuid()},user);assert.match(deleted.message,/刪除/);
+ });
+ await t.test('customers cannot use leave and completed work remains historical rather than working capacity',async()=>{
+  await reset();await assert.rejects(server.customerOperation({action:'staffLeave',date:dates[0],staff:'8',requestId:uuid()},user),/只能/);
+  const initial=empty();initial.jobs=[{id:'active',date:dates[0],staff:'8',start:900,bodyMinutes:60,footMinutes:0}];assert.throws(()=>core.removeStaff(initial,dates[0],'8'),/工作/);
+ });
  }finally{await db.close();}
 });
 test('past current-day starts are rejected at minute precision',()=>{assert.throws(()=>core.futureStart('2026-10-29','11:00',new Date('2026-10-29T15:15:30+08:00')),/過去/);assert.doesNotThrow(()=>core.futureStart('2026-10-29','15:15',new Date('2026-10-29T15:15:30+08:00')));});

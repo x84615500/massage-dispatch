@@ -14,11 +14,21 @@ const bookingRefresh=document.createElement('div');bookingRefresh.className='car
 const bookingRefreshStatus=document.createElement('p');bookingRefreshStatus.id='booking-refresh-status';bookingRefreshStatus.setAttribute('role','status');
 bookingRefresh.append($('cloud-refresh'),bookingRefreshStatus);$('booking').prepend(bookingRefresh);
 let config=null,session=null,role=null,revision=0,confirmed=null,queuedNotice='',importPreview=null,purgePreview=null;
+async function leaveStaff(date,staff){
+  if(adapter.pending||role!=='admin')return;
+  const affected=confirmed.bookings.filter(b=>b.date===date&&b.status!=='cancelled'&&b.guests.some(g=>g.staff===staff));
+  if(!confirm('確定將'+date+' 的'+staff+'號師傅移出班表？'+(affected.length?'\n'+affected.length+'筆預約的指定將改成不指定；日期、時間、療程與客人資料保留。':'')))return;
+  const requestId=crypto.randomUUID();adapter.pending=true;status('正在處理請假，尚未確認成功。');
+  const accept=value=>{revision=value.revision;confirmed=value.document;window.DispatchLocalBridge.replace(confirmed);adapter.pending=false;status(value.message||'請假操作已完成，已更新雲端資料。');window.DispatchLocalBridge.notice(value.message||'請假操作已完成，請核對最新班表與預約。');};
+  try{accept(await api({action:'staffLeave',revision,date,staff,requestId}));}
+  catch(error){try{const check=await api({action:'operationStatus',requestId});if(check.processed){accept(check);return;}}catch{}adapter.pending=false;status('請假操作尚未確認：'+error.message);window.DispatchLocalBridge.notice('請假操作尚未確認：'+error.message,true);}
+}
 const adapter=window.DispatchCloud={active:false,pending:false,notice(message){queuedNotice=message;},save(document){
   const snapshot=JSON.parse(JSON.stringify(document)),requestId=crypto.randomUUID(),changes=changesBetween(confirmed,snapshot);this.pending=true;status('正在寫入雲端，尚未確認成功。');
   const accept=result=>{revision=result.revision;confirmed=result.document;window.DispatchLocalBridge.replace(confirmed);this.pending=false;status('雲端已儲存，版本 '+revision+(result.notification?'。'+result.notification.message:''));window.DispatchLocalBridge.notice((queuedNotice||'雲端儲存成功')+(result.notification?'。'+result.notification.message:''));queuedNotice='';};
   api({action:'saveChanges',revision,changes,requestId}).then(accept).catch(async error=>{try{const check=await api({action:'operationStatus',requestId});if(check.processed){accept(check);return;}}catch{}this.pending=false;if(confirmed)window.DispatchLocalBridge.replace(confirmed);status((error.status&&error.status<500?'儲存失敗，已還原到上次雲端資料：':'儲存未確認，請重新讀取雲端核對：')+error.message);window.DispatchLocalBridge.notice('尚未確認儲存結果：'+error.message,true);queuedNotice='';});return false;
 }};
+adapter.leaveStaff=leaveStaff;
 function changesBetween(before,after){const out={rosters:[],bookings:[],jobs:[]};for(const type of Object.keys(out)){const a=type==='rosters'?before?.rosters||{}:Object.fromEntries((before?.[type]||[]).map(r=>[r.id,r])),b=type==='rosters'?after.rosters:Object.fromEntries(after[type].map(r=>[r.id,r]));for(const id of new Set([...Object.keys(a),...Object.keys(b)]))if(JSON.stringify(a[id])!==JSON.stringify(b[id]))out[type].push({id,before:a[id]||null,after:b[id]||null});}return out;}
 let customerRequest=null;
 async function customerAction(body){const key=JSON.stringify(body);if(customerRequest&&customerRequest.key!==key){const check=await api({action:'operationStatus',requestId:customerRequest.id});if(check.processed){customerRequest=null;renderCustomer(check);throw Error('上一筆操作已完成，請核對最新預約後再新增。');}throw Error('上一筆結果尚待確認，請先使用原內容重試。');}

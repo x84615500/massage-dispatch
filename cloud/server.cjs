@@ -19,9 +19,9 @@ async function owner(token){
   const user=await identity(token);if(user.role!=='admin')core.fail('只有管理者可操作',403);return user.id;
 }
 async function state(){const rows=await request('/rest/v1/dispatch_state?id=eq.1&select=revision,document');if(!rows?.[0])core.fail('預約資料表尚未建立',503);core.validate(rows[0].document);return rows[0];}
-async function commit(current,document,requestId,actor,action){
+async function commit(current,document,requestId,actor,action,leave=false){
   if(!/^[a-f0-9]{8}-[a-f0-9-]{27}$/i.test(requestId||''))core.fail('缺少有效操作編號');
-  core.validateSchedule(document);
+  if(leave||core.recoveryOnly(document,current.document))core.validate(document);else core.validateSchedule(document);
   return request('/rest/v1/rpc/dispatch_commit',{method:'POST',body:JSON.stringify({p_revision:current.revision,p_document:document,p_request:requestId,p_actor:actor,p_action:action})});
 }
 function sign(value){const key=settings().key;if(!key)core.fail('預約服務未設定',503);const data=Buffer.from(JSON.stringify({...value,expires:Date.now()+10*60000})).toString('base64url');return data+'.'+crypto.createHmac('sha256',key).update(data).digest('base64url');}
@@ -144,6 +144,16 @@ async function operation(body,actor){
   if(body.action==='read')return current;
   if(body.action==='operationStatus'){const r=current.document.receipts?.[body.requestId];return r?.actor===actor?{processed:true,...current}:{processed:false};}
   if(body.action==='binding')return {code:await bindingCode()};
+  if(body.action==='staffLeave'){
+    const intent={action:body.action,date:body.date,staff:body.staff};
+    if(receipt(current,body.requestId,actor,intent))return {...current,duplicate:true,message:'請假操作已完成，已讀取目前雲端資料。'};
+    if(body.revision!==current.revision)core.fail('資料已更新，請重新讀取雲端後再移除師傅',409);
+    const result=core.removeStaff(current.document,body.date,body.staff);
+    stamp(result.state,body.requestId,actor,intent,result.affected);
+    const saved=await commit(current,result.state,body.requestId,actor,'師傅請假：'+body.date+' '+body.staff+'號；指定預約改不指定',true);
+    if(!receipt(saved,body.requestId,actor,intent))core.fail('操作編號已使用，請重新送出',409);
+    return {...saved,message:'已移除'+body.staff+'號師傅，'+result.affected.length+'筆預約已改成不指定。'+result.warning};
+  }
   if(body.action==='confirmBookings'||body.action==='notifyBookings'){
     if(body.revision!==current.revision)core.fail('資料已更新，請重新讀取雲端後再確認或送出',409);
     return body.action==='confirmBookings'?confirmBookings(current,body.ids,body.requestId,actor):{notification:await notifyBookings(current,body.ids,body.requestId)};
@@ -162,7 +172,7 @@ async function operation(body,actor){
     for(const b of body.document.bookings){const old=previous.get(b.id);if(old){if(old.createdBy)b.createdBy=old.createdBy;else delete b.createdBy;if(old.customerEmail)b.customerEmail=old.customerEmail;else delete b.customerEmail;}else{delete b.createdBy;delete b.customerEmail;}}
     if(added.some(b=>b.status!=='pending'))core.fail('網頁新增預約一律先存為待確認');
     core.admitChanges(body.document,current.document);
-    for(const b of body.document.bookings)if(b.status==='confirmed'&&JSON.stringify(b)!==JSON.stringify(previous.get(b.id))&&!body.document.rosters[b.date]?.confirmed)core.fail('新增或修改已確認預約前，請先確認班表',409);
+    for(const b of body.document.bookings)if(b.status==='confirmed'&&JSON.stringify(b)!==JSON.stringify(previous.get(b.id))&&!body.document.rosters[b.date]?.confirmed&&!core.recoveryOnly(body.document,current.document))core.fail('新增或修改已確認預約前，請先確認班表',409);
     const oldJobs=new Set(current.document.jobs.map(j=>j.id));for(const j of body.document.jobs)if(!oldJobs.has(j.id)&&!body.document.rosters[j.date]?.confirmed)core.fail('開始工作前，請先確認班表',409);
     stamp(body.document,body.requestId,actor,intent,added.map(b=>b.id));
     const saved=await commit(current,body.document,body.requestId,actor,'網頁更新班表／預約／工作');
