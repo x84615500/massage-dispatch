@@ -14,4 +14,4 @@
 
 本機還原點：前端基準 `ebf33566aa0b597b196b0b38db8e827343b48e06`；正式部署對應後端基準 `52a4f084c264135df9e52daa97e0f47103c17591`。修正放在獨立 checkout／worktree 的 `fix/staff-leave-bookings` 分支，原使用者工作目錄未修改。
 
-目前正式環境尚未更新；GitHub 授權恢復後，須先比對最新遠端，才可合併及部署。所有測試使用隔離資料，未操作正式預約。
+GitHub 授權已恢復並比對最新遠端。正式後端修正 `b19ef4ac529336ff72dd52a49047d722d224fbb4` 已由 Vercel 部署為 READY（`dpl_4fbEhW2BCRjMucST3Age9LDTaC7W`），接續發布此倉庫前端。所有寫入測試使用隔離資料，未操作正式預約。
